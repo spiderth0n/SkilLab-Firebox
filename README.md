@@ -1,14 +1,128 @@
-<p align="center">
-  <img src="assets/banner.png" alt="Pyro — Firecracker microVM sandboxes for AI agents" width="900" />
-</p>
+# SkilLab-Firebox
 
-<p align="center">
-  <a href="https://github.com/danievanzyl/pyro/actions"><img src="https://github.com/danievanzyl/pyro/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://goreportcard.com/report/github.com/danievanzyl/pyro"><img src="https://goreportcard.com/badge/github.com/danievanzyl/pyro" alt="Go Report"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a>
-  <a href="https://pypi.org/project/pyrovm-sdk/"><img src="https://img.shields.io/pypi/v/pyrovm-sdk?label=pyrovm-sdk" alt="PyPI"></a>
-  <a href="https://www.npmjs.com/package/@pyrovm/sdk"><img src="https://img.shields.io/npm/v/@pyrovm/sdk?label=@pyrovm/sdk" alt="npm"></a>
-</p>
+SkilLab's VM sandbox module. When SkilLab-Router runs a skill with `runtime: firebox`, Firebox boots a fresh
+Firecracker microVM for that one execution, scans the skill with MalSkill **inside the VM**, lets the guest reach the
+model only through a host-side secret proxy, and destroys the VM when the session ends, even on error.
+
+Firebox is an adaptation of [danievanzyl/pyro](https://github.com/danievanzyl/pyro) (MIT, © 2026 Danie van Zyl),
+imported with its full git history from upstream commit
+[`f95ce4d`](https://github.com/danievanzyl/pyro/commit/f95ce4db6568683a9e9b3db0aeccb0e002d75361). pyro's server, guest agent and
+Python SDK (`sdk/python`, package `pyro_sdk`) are kept intact; the SkilLab layer lives in `skillab/`
+(package `skillab_firebox`) and in a small adapter in SkilLab-Router. See [UPSTREAM.md](UPSTREAM.md).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Host["KVM host"]
+        R["SkilLab-Router<br/>runtime: firebox"] --> FR["FireboxRuntime<br/>(skillab_firebox)"]
+        FR -- "pyro_sdk: create / exec / files / DELETE" --> PS["pyro-server"]
+        FR --> SP["Secret proxy<br/>holds provider keys"]
+        SP -- "keyed call (key added on host)" --> LLM[("Model provider")]
+    end
+    subgraph VM["Firebox microVM (own kernel, one per skill execution)"]
+        AG["pyro-agent (PID 1)"] --> MS["MalSkill<br/>skillab-malskill scan --json"]
+        AG --> GC["guest request<br/>wget → proxy, session token only"]
+    end
+    PS -- "vsock" --> AG
+    GC -- "fcbr0 → host:8787 only" --> SP
+    FR -. "session end / error / cancel" .-> TD["Teardown: revoke token,<br/>DELETE VM, verify gone"]
+    TD -.-> PS
+```
+
+One skill execution, step by step (`skillab_firebox.router_backend.FireboxRuntime.complete`):
+
+1. **Boot.** `pyro.sandbox.create(image, ttl)` starts a new microVM. One VM per execution, never reused.
+2. **Skill in.** The skill's instructions (the Router's system message, which carries SKILL.md) are written into
+   the guest at `/firebox/skill/`.
+3. **MalSkill in the guest.** The guest runs `skillab-malskill scan --json /firebox/skill`. A `malicious` verdict
+   (or `suspicious`, with `FIREBOX_BLOCK_ON=suspicious`) stops the run with `FireboxBlocked`; the model is never
+   called. See *MalSkill in the guest* below.
+4. **Model call through the secret proxy.** The guest POSTs the request to the host proxy with a random per-session
+   token. The proxy makes the provider call on the host, where the key lives, and answers the guest. The guest's
+   reply is read back and returned to the Router.
+5. **Teardown.** On normal exit, any exception, or cancellation: revoke the proxy token, `DELETE` the VM (retried),
+   then confirm it is gone. If it can't be confirmed, the run fails loudly, and pyro's TTL reaper removes the VM
+   within `FIREBOX_TTL` seconds (default 300).
+
+### Secrets stay on the host
+
+The guest never receives a provider key, the pyro API key, or any other secret. It gets two values: the proxy URL
+and a per-session token (`fbx_…`) that is revoked at teardown. The proxy (`skillab_firebox.proxy.SecretProxy`):
+
+- `POST /v1/complete`: runs the model call on the host and returns the text.
+- `/forward/<alias>/…`: forwards to an allowlisted upstream and adds that upstream's secret headers on the host.
+  Aliases must be granted per session. Guest-sent `Authorization`, cookie and API-key headers are dropped.
+- Anything else, or a missing or expired token, is refused. Secret values are redacted from anything returned to
+  the guest. Tests assert that no secret appears in any file, command or environment sent into a guest.
+
+### Egress
+
+- **pyro as-is.** Each guest gets a tap device on bridge `fcbr0`, with bridge-port isolation, so guests can't talk
+  to each other, only to the host gateway `172.16.0.1`. `pyro setup` and `deploy/setup-bridge.sh` add NAT, so
+  **guests can reach the internet by default.** pyro also ships a per-sandbox deny-all iptables policy
+  (`internal/sandbox/network.go`), but upstream doesn't wire it into sandbox creation. Firebox keeps all of this
+  unchanged.
+- **Firebox lockdown.** `sudo PORT=8787 scripts/firebox-egress.sh` makes egress deny-by-default for every guest on
+  the bridge. Nothing is forwarded, and the only host port a guest can reach is the secret proxy. pyro's control
+  channel is vsock, so exec and file calls keep working. `--undo` removes it. CI applies it and checks from inside
+  a real VM that the internet is blocked while the proxy still answers.
+
+### MalSkill in the guest
+
+Firebox calls MalSkill through one interface, the SkilLab-MalSkill CLI contract
+`skillab-malskill scan --json <dir>`. That command prints `{"reports":[{skill, path, score, verdict, reason}], "summary":{…}}`
+and exits 1 on a malicious verdict.
+
+- **Real scanner.** Bake it into the guest image so it runs with egress denied, for example a pyro image built from
+  a Dockerfile that runs `pip install git+https://github.com/spiderth0n/SkilLab-MalSkill` on top of pyro's
+  `python` image. Then set `FIREBOX_IMAGE` to that image. If `skillab-malskill` (or `malskill`) is on the
+  guest's PATH, Firebox uses it.
+- **Stub fallback.** If the image has no scanner, Firebox uploads `skillab/src/skillab_firebox/guest/skillab-malskill-stub.sh`,
+  a small POSIX-sh scanner with the same contract and a handful of grep rules. Results record which scanner ran
+  (`"scanner": "skillab-malskill"` or `"firebox-stub"`).
+- **Modes.** `FIREBOX_MALSKILL` is `auto` (default), `require` (fail if the image has no real scanner), `stub`
+  or `off`.
+
+## Using it from SkilLab-Router
+
+```bash
+pip install "skillab-router[firebox]"     # pulls pyro_sdk and skillab_firebox from this repo
+export FIREBOX_PYRO_URL=http://127.0.0.1:8080 FIREBOX_PYRO_API_KEY=pk_...   # host-side only
+skillab-router run "summarise these notes" --runtime firebox
+```
+
+A skill can also opt in with `runtime: firebox` in its skill.yaml. The default runtime is unchanged (in-process).
+`firebox` is independent of the Router's `firecracker` runtime (SkilLab-Firecracker); both can be installed.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FIREBOX_PYRO_URL` / `PYRO_BASE_URL` | `http://localhost:8080` | pyro-server |
+| `FIREBOX_PYRO_API_KEY` / `PYRO_API_KEY` | — | pyro API key (host only) |
+| `FIREBOX_IMAGE` | `minimal` | guest image |
+| `FIREBOX_TTL` | `300` | VM TTL in seconds (reaper backstop) |
+| `FIREBOX_PROXY_BIND` / `FIREBOX_PROXY_PORT` | `172.16.0.1` / random | secret proxy listen address (use a fixed port with the egress lockdown) |
+| `FIREBOX_MALSKILL` | `auto` | `auto`, `require`, `stub` or `off` |
+| `FIREBOX_BLOCK_ON` | `malicious` | verdict that blocks a run |
+
+## Tests and CI
+
+- `cd skillab && pytest`: Firebox unit tests on a fake pyro backend (`skillab_firebox.testing.FakePyro`). Guest
+  commands really run, under `sh` in a temp directory, and the proxy is real. These cover teardown on success, on
+  exception, on cancellation and on failed DELETE; secrets never entering the guest; MalSkill running in the guest
+  (stub and real scanner); and blocking.
+- pyro's own Go and Python SDK tests run unchanged.
+- **`kvm-e2e` CI job.** On GitHub's `ubuntu-latest` runner it exposes `/dev/kvm` with a udev rule, installs
+  Firecracker, builds pyro's kernel and minimal image, and starts pyro-server. It then runs pyro's live SDK
+  integration tests and Firebox's `-m kvm` tests on **real microVMs**: boot, exec and destroy; the Router runtime
+  end to end (MalSkill in the VM, proxy call, blocked malicious skill); the egress lockdown; and a final check that
+  no VM is left.
+
+The SkilLab additions are MIT, like pyro. No packages are published from this repo.
+
+---
+
+# Upstream pyro documentation
 
 ## Features
 

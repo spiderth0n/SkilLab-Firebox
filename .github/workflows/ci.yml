@@ -5,10 +5,14 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   go:
-    name: Go Build & Test
+    name: Go Build & Test (pyro)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,21 +25,21 @@ jobs:
       - name: Build
         run: go build ./...
       - name: Unit Tests
-        run: go test -short ./internal/...
+        run: go test -short ./internal/... ./cmd/...
 
-  python-sdk:
-    name: Python SDK
+  python:
+    name: Python (pyro SDK + SkilLab-Firebox, fake backend)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: sdk/python
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install -e ".[dev]"
-      - run: python -c "from pyro_sdk import Pyro; print('import ok')"
+      - run: pip install -e "sdk/python[dev]" -e "skillab[dev]"
+      - name: pyro SDK unit tests (live-server tests run in kvm-e2e)
+        run: cd sdk/python && pytest -q --ignore tests/test_integration.py
+      - name: SkilLab-Firebox tests
+        run: cd skillab && pytest -q -rs
 
   typescript-sdk:
     name: TypeScript SDK
@@ -50,3 +54,80 @@ jobs:
           node-version: '22'
       - run: npm install
       - run: npm run build
+
+  kvm-e2e:
+    name: Real Firecracker microVMs (KVM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FC_VERSION: v1.15.0
+      PYRO_IMAGES: /opt/pyro/images
+      PYRO_DB: /opt/pyro/db/pyro.db
+      FIREBOX_PROXY_PORT: '8787'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Expose /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Host tools and Firecracker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo umoci busybox-static e2fsprogs iptables
+          curl -fsSL -o /tmp/fc.tgz "https://github.com/firecracker-microvm/firecracker/releases/download/$FC_VERSION/firecracker-$FC_VERSION-x86_64.tgz"
+          tar -xzf /tmp/fc.tgz -C /tmp
+          sudo install -m 0755 "/tmp/release-$FC_VERSION-x86_64/firecracker-$FC_VERSION-x86_64" /usr/bin/firecracker
+          firecracker --version
+      - name: Build pyro (server, agent, CLI)
+        run: |
+          mkdir -p ui/build && echo '<!doctype html><title>pyro</title>' > ui/build/index.html
+          CGO_ENABLED=0 go build -o bin/pyro-server ./cmd/server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/pyro-agent ./cmd/agent
+          go build -o bin/pyro ./cmd/pyro
+      - name: Guest kernel and minimal image
+        run: |
+          sudo mkdir -p /opt/pyro/images /opt/pyro/db /opt/pyro/vms /opt/pyro/snapshots /opt/pyro/workspaces
+          sudo -E ./bin/pyro build-kernel
+          sudo -E ./bin/pyro build-image minimal
+      - name: Bridge
+        run: sudo bash deploy/setup-bridge.sh
+      - name: Start pyro-server with a throwaway API key
+        run: |
+          KEY=$(sudo -E ./bin/pyro create-key ci | awk '/Key:/ {print $2}')
+          echo "::add-mask::$KEY"
+          echo "PYRO_API_KEY=$KEY" >> "$GITHUB_ENV"
+          sudo nohup ./bin/pyro-server --listen 127.0.0.1:8080 --db $PYRO_DB --images-dir $PYRO_IMAGES \
+            --state-dir /opt/pyro/vms --snapshot-dir /opt/pyro/snapshots --workspaces-dir /opt/pyro/workspaces \
+            --firecracker /usr/bin/firecracker --kernel $PYRO_IMAGES/vmlinux --rootfs $PYRO_IMAGES/minimal/rootfs.ext4 \
+            > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8080/api/health && break; sleep 1; done
+      - run: pip install -e "sdk/python[dev]" -e "skillab[dev]"
+      - name: pyro's own SDK integration tests (real VMs)
+        env:
+          PYRO_BASE_URL: http://127.0.0.1:8080
+        run: cd sdk/python && pytest -q tests/test_integration.py
+      - name: Firebox egress lockdown (deny-by-default, proxy port only)
+        run: sudo PORT=$FIREBOX_PROXY_PORT sh scripts/firebox-egress.sh
+      - name: SkilLab-Firebox end-to-end on real microVMs
+        env:
+          PYRO_BASE_URL: http://127.0.0.1:8080
+          FIREBOX_E2E: '1'
+          FIREBOX_EGRESS_DENY: '1'
+          FIREBOX_IMAGE: minimal
+        run: cd skillab && pytest -m kvm -v -s -rs
+      - name: No VM left behind
+        run: |
+          curl -fs -H "Authorization: Bearer $PYRO_API_KEY" http://127.0.0.1:8080/api/sandboxes | tee /tmp/left.json
+          python3 -c "import json;d=json.load(open('/tmp/left.json'));assert not d, d;print('0 sandboxes left')"
+          ! pgrep -x firecracker
+      - name: pyro-server log
+        if: always()
+        run: sudo tail -n 200 server.log || true
