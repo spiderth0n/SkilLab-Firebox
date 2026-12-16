@@ -89,7 +89,7 @@ and exits 1 on a malicious verdict.
 ```bash
 pip install "skillab-router[firebox]"     # pulls pyro_sdk and skillab_firebox from this repo
 export FIREBOX_PYRO_URL=http://127.0.0.1:8080 FIREBOX_PYRO_API_KEY=pk_...   # host-side only
-skillab-router run "summarise these notes" --runtime firebox
+skillab-router route --runtime firebox "summarise these notes"
 ```
 
 A skill can also opt in with `runtime: firebox` in its skill.yaml. The default runtime is unchanged (in-process).
