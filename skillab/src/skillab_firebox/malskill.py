@@ -1,8 +1,9 @@
 """MalSkill inside the guest.
 
 The scan runs in the microVM, never on the host: the skill's files are written into the guest and the guest runs
-`skillab-malskill scan --json <dir>` (the SkilLab-MalSkill CLI contract). If the image has no real scanner, Firebox
-uploads its small stub (guest/skillab-malskill-stub.sh) that speaks the same contract, and reports that it did.
+`skillab-malskill scan --json <dir>` (the SkilLab-MalSkill CLI contract). By default (FIREBOX_MALSKILL=require) the image must
+have the real scanner; otherwise the scan fails and the run stops. The small bundled stub
+(guest/skillab-malskill-stub.sh) is used only in the explicit test-only mode FIREBOX_MALSKILL=stub.
 """
 
 from __future__ import annotations

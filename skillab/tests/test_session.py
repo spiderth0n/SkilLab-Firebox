@@ -94,6 +94,7 @@ echo '{"reports":[{"skill":"x","path":"p","score":12,"verdict":"safe","reason":"
 
 
 async def test_real_malskill_in_image_is_preferred(config):
+    config.malskill = "require"
     fake = FakePyro(image_files={"/usr/local/bin/skillab-malskill": REAL})
     async with FireboxSession(config, client=fake) as s:
         await s.put_files({"SKILL.md": GOOD})

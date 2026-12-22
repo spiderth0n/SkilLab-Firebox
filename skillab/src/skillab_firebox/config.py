@@ -25,8 +25,15 @@ class FireboxConfig:
     proxy_bind: str = field(default_factory=lambda: _env("FIREBOX_PROXY_BIND", "172.16.0.1"))
     proxy_port: int = field(default_factory=lambda: int(_env("FIREBOX_PROXY_PORT", "0")))
     proxy_guest_host: str = field(default_factory=lambda: _env("FIREBOX_PROXY_GUEST_HOST", "172.16.0.1"))
-    # MalSkill in the guest: "auto" uses skillab-malskill if the image has it, else uploads the bundled stub;
-    # "require" fails if the image lacks the real scanner; "stub" always uses the stub; "off" skips the scan.
-    malskill: str = field(default_factory=lambda: _env("FIREBOX_MALSKILL", "auto"))
+    # MalSkill in the guest: "require" (default) fails closed if the image has no real skillab-malskill;
+    # "stub" uses the bundled lightweight stub and is for tests only; "off" skips the scan.
+    malskill: str = field(default_factory=lambda: _env("FIREBOX_MALSKILL", "require"))
     # Verdict that blocks the run. "malicious" (default) or "suspicious".
     block_on: str = field(default_factory=lambda: _env("FIREBOX_BLOCK_ON", "malicious"))
+    # Egress lockdown is the default: before booting a VM, Firebox checks that the host denies guest egress
+    # (scripts/firebox-egress.sh) and refuses to start otherwise. FIREBOX_LOCKDOWN=off lifts the check (not for production).
+    lockdown: bool = field(default_factory=lambda: _env("FIREBOX_LOCKDOWN", "on").strip().lower()
+                           not in ("0", "off", "false", "no"))
+    bridge: str = field(default_factory=lambda: _env("FIREBOX_BRIDGE", "fcbr0"))
+    # Host port the lockdown lets guests reach: the secret proxy. Must match PORT used for scripts/firebox-egress.sh.
+    lockdown_port: int = field(default_factory=lambda: int(_env("FIREBOX_LOCKDOWN_PORT", "8787")))

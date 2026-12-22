@@ -58,11 +58,17 @@ and a per-session token (`fbx_…`) that is revoked at teardown. The proxy (`ski
 
 ### Egress
 
+- **Secure default: lockdown on.** Before it boots a VM, Firebox checks that the host has the egress lockdown
+  below in place, and refuses to start (`FireboxError`, no VM created) if guest egress is not denied or the
+  firewall cannot be read. Set `FIREBOX_LOCKDOWN=off` only to opt out deliberately; that is not for production.
+  `FIREBOX_BRIDGE` (default `fcbr0`) and `FIREBOX_LOCKDOWN_PORT` (default `8787`, the proxy port allowed by the
+  lockdown script) tell the check which rules to look for. Reading iptables can need root, so the process running
+  Firebox needs permission to run `iptables` (the check also tries `sudo -n iptables`).
 - **pyro as-is.** Each guest gets a tap device on bridge `fcbr0`, with bridge-port isolation, so guests can't talk
   to each other, only to the host gateway `172.16.0.1`. `pyro setup` and `deploy/setup-bridge.sh` add NAT, so
   **guests can reach the internet by default.** pyro also ships a per-sandbox deny-all iptables policy
   (`internal/sandbox/network.go`), but upstream doesn't wire it into sandbox creation. Firebox keeps all of this
-  unchanged.
+  unchanged, but with the default above its open egress is never used unless the lockdown is applied.
 - **Firebox lockdown.** `sudo PORT=8787 scripts/firebox-egress.sh` makes egress deny-by-default for every guest on
   the bridge. Nothing is forwarded, and the only host port a guest can reach is the secret proxy. pyro's control
   channel is vsock, so exec and file calls keep working. `--undo` removes it. CI applies it and checks from inside
@@ -78,11 +84,24 @@ and exits 1 on a malicious verdict.
   a Dockerfile that runs `pip install git+https://github.com/spiderth0n/SkilLab-MalSkill` on top of pyro's
   `python` image. Then set `FIREBOX_IMAGE` to that image. If `skillab-malskill` (or `malskill`) is on the
   guest's PATH, Firebox uses it.
-- **Stub fallback.** If the image has no scanner, Firebox uploads `skillab/src/skillab_firebox/guest/skillab-malskill-stub.sh`,
-  a small POSIX-sh scanner with the same contract and a handful of grep rules. Results record which scanner ran
-  (`"scanner": "skillab-malskill"` or `"firebox-stub"`).
-- **Modes.** `FIREBOX_MALSKILL` is `auto` (default), `require` (fail if the image has no real scanner), `stub`
+- **No stub fallback in production.** By default (`FIREBOX_MALSKILL=require`), if the image has no real scanner the
+  scan fails and the run stops; Firebox never substitutes a weaker scanner. The old `auto` mode, which uploaded the
+  stub when the image had none, now behaves like `require`.
+- **Test-only stub.** `FIREBOX_MALSKILL=stub` uploads `skillab/src/skillab_firebox/guest/skillab-malskill-stub.sh`,
+  a small POSIX-sh scanner with the same contract and a handful of grep rules. Use it only in tests. Results record
+  which scanner ran (`"scanner": "skillab-malskill"` or `"firebox-stub"`).
+- **Modes.** `FIREBOX_MALSKILL` is `require` (default; fail if the image has no real scanner), `stub` (test-only)
   or `off`.
+
+### Secure defaults
+
+| Setting | Default | Effect |
+|---|---|---|
+| Egress lockdown (`FIREBOX_LOCKDOWN`) | `on` | A VM boots only if the host denies guest egress (only the secret proxy port is reachable). Otherwise Firebox refuses to start. |
+| MalSkill mode (`FIREBOX_MALSKILL`) | `require` | Only the real `skillab-malskill` in the guest image is used; no fallback to the stub. |
+| Block threshold (`FIREBOX_BLOCK_ON`) | `malicious` | A malicious verdict stops the run before the model is called. |
+| Secrets | host only | Provider keys never enter the guest; it gets only a per-session proxy token. |
+
 
 ## Using it from SkilLab-Router
 
@@ -102,7 +121,9 @@ A skill can also opt in with `runtime: firebox` in its skill.yaml. The default r
 | `FIREBOX_IMAGE` | `minimal` | guest image |
 | `FIREBOX_TTL` | `300` | VM TTL in seconds (reaper backstop) |
 | `FIREBOX_PROXY_BIND` / `FIREBOX_PROXY_PORT` | `172.16.0.1` / random | secret proxy listen address (use a fixed port with the egress lockdown) |
-| `FIREBOX_MALSKILL` | `auto` | `auto`, `require`, `stub` or `off` |
+| `FIREBOX_MALSKILL` | `require` | `require`, `stub` (test-only) or `off`; `auto` behaves as `require` |
+| `FIREBOX_LOCKDOWN` | `on` | refuse to boot a VM unless guest egress is denied on the host |
+| `FIREBOX_BRIDGE` / `FIREBOX_LOCKDOWN_PORT` | `fcbr0` / `8787` | bridge and proxy port checked for the lockdown |
 | `FIREBOX_BLOCK_ON` | `malicious` | verdict that blocks a run |
 
 ## Tests and CI
@@ -110,7 +131,7 @@ A skill can also opt in with `runtime: firebox` in its skill.yaml. The default r
 - `cd skillab && pytest`: Firebox unit tests on a fake pyro backend (`skillab_firebox.testing.FakePyro`). Guest
   commands really run, under `sh` in a temp directory, and the proxy is real. These cover teardown on success, on
   exception, on cancellation and on failed DELETE; secrets never entering the guest; MalSkill running in the guest
-  (stub and real scanner); and blocking.
+  (test-only stub and real scanner), the secure defaults (no stub fallback, refuse to boot without lockdown); and blocking.
 - pyro's own Go and Python SDK tests run unchanged.
 - **`kvm-e2e` CI job.** On GitHub's `ubuntu-latest` runner it exposes `/dev/kvm` with a udev rule, installs
   Firecracker, builds pyro's kernel and minimal image, and starts pyro-server. It then runs pyro's live SDK

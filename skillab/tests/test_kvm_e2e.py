@@ -19,7 +19,9 @@ pytestmark = [pytest.mark.kvm, pytest.mark.skipif(os.environ.get("FIREBOX_E2E") 
 
 @pytest.fixture
 def cfg():
-    return FireboxConfig(image=os.environ.get("FIREBOX_IMAGE", "minimal"))
+    # The minimal CI image has no real scanner, so the e2e run uses the test-only stub. Lockdown stays at its
+    # default (on): these tests only boot VMs if the host denies guest egress.
+    return FireboxConfig(image=os.environ.get("FIREBOX_IMAGE", "minimal"), malskill="stub")
 
 
 def msgs(system):

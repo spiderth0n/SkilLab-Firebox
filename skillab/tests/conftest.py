@@ -12,7 +12,7 @@ def fake():
 @pytest.fixture
 def config():
     return FireboxConfig(pyro_url="http://pyro.invalid", pyro_api_key="pk_host_only", image="minimal", ttl=60,
-                         proxy_bind="127.0.0.1", proxy_port=0, proxy_guest_host="127.0.0.1", malskill="auto")
+                         proxy_bind="127.0.0.1", proxy_port=0, proxy_guest_host="127.0.0.1", malskill="stub", lockdown=False)  # fake backend: stub is test-only
 
 
 @pytest.fixture

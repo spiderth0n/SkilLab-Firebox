@@ -19,6 +19,7 @@ from typing import Any
 from pyro_sdk import Pyro, SandboxNotFoundError
 
 from .config import GUEST_DIR, FireboxConfig
+from .egress import lockdown_problems
 from .errors import FireboxError
 from .malskill import REAL_NAMES, STUB_GUEST_PATH, MalskillResult, parse, stub_script
 from .proxy import TOKEN_HEADER, SecretProxy
@@ -49,6 +50,13 @@ class FireboxSession:
             if self._client is None:
                 self._client = Pyro(api_key=self.config.pyro_api_key, base_url=self.config.pyro_url,
                                     timeout=float(self.config.exec_timeout + 30))
+            if self.config.lockdown:
+                problems = lockdown_problems(self.config.bridge, self.config.lockdown_port)
+                if problems:
+                    raise FireboxError(
+                        "egress lockdown is not active on this host: " + "; ".join(problems)
+                        + f". Run: sudo PORT={self.config.lockdown_port} scripts/firebox-egress.sh"
+                        " (or set FIREBOX_LOCKDOWN=off to opt out; not for production)")
             self.sandbox = await self._client.sandbox.create(image=self.config.image, timeout=self.config.ttl)
             if self.proxy is not None:
                 self.token = self.proxy.open_session(self._completer, self._aliases)
@@ -122,9 +130,13 @@ class FireboxSession:
     # MalSkill in the guest -------------------------------------------------------------------------------
     async def scan(self) -> MalskillResult:
         mode = self.config.malskill
+        if mode == "auto":  # the old default fell back to the stub; production now requires the real scanner
+            mode = "require"
         if mode == "off":
             self.malskill = MalskillResult("safe", 0, "MalSkill scan turned off (FIREBOX_MALSKILL=off)", "off")
             return self.malskill
+        if mode not in ("require", "stub"):
+            raise FireboxError(f"unknown FIREBOX_MALSKILL mode {mode!r} (require, stub or off)")
         cmd, scanner = "", ""
         if mode != "stub":
             found = await self.sh("command -v " + " || command -v ".join(REAL_NAMES) + " || true")
@@ -132,7 +144,9 @@ class FireboxSession:
             scanner = "skillab-malskill"
         if not cmd:
             if mode == "require":
-                raise FireboxError("the guest image has no skillab-malskill (FIREBOX_MALSKILL=require)")
+                raise FireboxError("the guest image has no skillab-malskill (FIREBOX_MALSKILL=require, the default); "
+                                   "bake SkilLab-MalSkill into the guest image")
+            # test-only: the bundled lightweight stub
             await self.sandbox.write_file(STUB_GUEST_PATH, stub_script())
             await self.sh(f'chmod 755 "$FB_DIR/bin/{posixpath.basename(STUB_GUEST_PATH)}"', check=True)
             cmd, scanner = STUB_GUEST_PATH, "firebox-stub"
