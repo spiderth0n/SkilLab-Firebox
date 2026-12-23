@@ -1,6 +1,6 @@
 # SkilLab-Firebox
 
-SkilLab's VM sandbox module. When SkilLab-Router runs a skill with `runtime: firebox`, Firebox boots a fresh
+I made Firebox SkilLab's VM sandbox module, on top of pyro. When SkilLab-Router runs a skill with `runtime: firebox`, Firebox boots a fresh
 Firecracker microVM for that one execution, scans the skill with MalSkill **inside the VM**, lets the guest reach the
 model only through a host-side secret proxy, and destroys the VM when the session ends, even on error.
 
@@ -58,7 +58,7 @@ and a per-session token (`fbx_…`) that is revoked at teardown. The proxy (`ski
 
 ### Egress
 
-- **Secure default: lockdown on.** Before it boots a VM, Firebox checks that the host has the egress lockdown
+- **Secure default: lockdown on.** I made lockdown the default because pyro lets guests reach the internet (see *pyro as-is* below). Before it boots a VM, Firebox checks that the host has the egress lockdown
   below in place, and refuses to start (`FireboxError`, no VM created) if guest egress is not denied or the
   firewall cannot be read. Set `FIREBOX_LOCKDOWN=off` only to opt out deliberately; that is not for production.
   `FIREBOX_BRIDGE` (default `fcbr0`) and `FIREBOX_LOCKDOWN_PORT` (default `8787`, the proxy port allowed by the
@@ -84,7 +84,7 @@ and exits 1 on a malicious verdict.
   a Dockerfile that runs `pip install git+https://github.com/spiderth0n/SkilLab-MalSkill` on top of pyro's
   `python` image. Then set `FIREBOX_IMAGE` to that image. If `skillab-malskill` (or `malskill`) is on the
   guest's PATH, Firebox uses it.
-- **No stub fallback in production.** By default (`FIREBOX_MALSKILL=require`), if the image has no real scanner the
+- **No stub fallback in production.** I removed the stub fallback outside tests, so a missing scanner stops the run instead of quietly using a weaker check. By default (`FIREBOX_MALSKILL=require`), if the image has no real scanner the
   scan fails and the run stops; Firebox never substitutes a weaker scanner. The old `auto` mode, which uploaded the
   stub when the image had none, now behaves like `require`.
 - **Test-only stub.** `FIREBOX_MALSKILL=stub` uploads `skillab/src/skillab_firebox/guest/skillab-malskill-stub.sh`,
