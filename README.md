@@ -1,13 +1,13 @@
 # SkilLab-Firebox
 
-I made Firebox SkilLab's VM sandbox module, on top of pyro. When SkilLab-Router runs a skill with `runtime: firebox`, Firebox boots a fresh
-Firecracker microVM for that one execution, scans the skill with MalSkill **inside the VM**, lets the guest reach the
-model only through a host-side secret proxy, and destroys the VM when the session ends, even on error.
+I made Firebox SkilLab's VM sandbox module, on top of pyro. When SkilLab-Router runs a skill with `runtime: firebox`, I had Firebox boot a fresh
+Firecracker microVM for that one execution, scan the skill with MalSkill **inside the VM**, let the guest reach the
+model only through a host-side secret proxy, and destroy the VM when the session ends, even on error.
 
 Firebox is an adaptation of [danievanzyl/pyro](https://github.com/danievanzyl/pyro) (MIT, © 2026 Danie van Zyl),
-imported with its full git history from upstream commit
+which I imported with its full git history from upstream commit
 [`f95ce4d`](https://github.com/danievanzyl/pyro/commit/f95ce4db6568683a9e9b3db0aeccb0e002d75361). pyro's server, guest agent and
-Python SDK (`sdk/python`, package `pyro_sdk`) are kept intact; the SkilLab layer lives in `skillab/`
+Python SDK (`sdk/python`, package `pyro_sdk`) I kept intact; I put the SkilLab layer in `skillab/`
 (package `skillab_firebox`) and in a small adapter in SkilLab-Router. See [UPSTREAM.md](UPSTREAM.md).
 
 ## Architecture
@@ -47,7 +47,7 @@ One skill execution, step by step (`skillab_firebox.router_backend.FireboxRuntim
 
 ### Secrets stay on the host
 
-The guest never receives a provider key, the pyro API key, or any other secret. It gets two values: the proxy URL
+I made sure the guest never receives a provider key, the pyro API key, or any other secret. I gave it two values: the proxy URL
 and a per-session token (`fbx_…`) that is revoked at teardown. The proxy (`skillab_firebox.proxy.SecretProxy`):
 
 - `POST /v1/complete`: runs the model call on the host and returns the text.
@@ -76,7 +76,7 @@ and a per-session token (`fbx_…`) that is revoked at teardown. The proxy (`ski
 
 ### MalSkill in the guest
 
-Firebox calls MalSkill through one interface, the SkilLab-MalSkill CLI contract
+I made Firebox call MalSkill through one interface, the SkilLab-MalSkill CLI contract
 `skillab-malskill scan --json <dir>`. That command prints `{"reports":[{skill, path, score, verdict, reason}], "summary":{…}}`
 and exits 1 on a malicious verdict.
 
