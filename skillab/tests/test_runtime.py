@@ -83,3 +83,19 @@ async def test_works_from_inside_an_event_loop(config, fake, proxy):
     comp = runtime(config, fake, proxy).complete(KeyedProvider(), msgs(SKILL))
     assert comp.usage["sandbox"]["destroyed"]
     await asyncio.sleep(0)
+
+
+def test_profile_is_in_the_vm_before_the_skill(config, fake, proxy):
+    profile = {"style_profile": {"profile_id": "sp-1", "traits": []}, "personal_keywords": ["ledger"]}
+    rt = runtime(config, fake, proxy)
+    sb = rt.complete(KeyedProvider(), msgs(SKILL), profile=profile).usage["sandbox"]
+    assert sb["style_profile"] == {"profile_id": "sp-1", "path": "/firebox/profile/style-profile.json"} and sb["destroyed"]
+    writes = [e for e in fake.log if e["op"] == "write"]
+    assert writes[0]["path"].endswith("/profile/style-profile.json") and "ledger" in writes[0]["content"]
+    assert writes[1]["path"].endswith("/skill/SKILL.md")
+    assert any(e.get("env", {}).get("FB_PROFILE") == "/firebox/profile/style-profile.json" for e in fake.log)
+
+
+def test_no_profile_changes_nothing(config, fake, proxy):
+    sb = runtime(config, fake, proxy).complete(KeyedProvider(), msgs(SKILL)).usage["sandbox"]
+    assert "style_profile" not in sb and not any("FB_PROFILE" in e.get("env", {}) for e in fake.log)

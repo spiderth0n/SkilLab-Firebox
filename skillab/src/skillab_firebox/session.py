@@ -24,16 +24,18 @@ from .errors import FireboxError
 from .malskill import REAL_NAMES, STUB_GUEST_PATH, MalskillResult, parse, stub_script
 from .proxy import TOKEN_HEADER, SecretProxy
 
+PROFILE_PATH = f"{GUEST_DIR}/profile/style-profile.json"
 GONE_STATES = {"stopped", "destroyed", "dead", "killed", "terminated"}
 
 
 class FireboxSession:
     def __init__(self, config: FireboxConfig | None = None, *, client: Any = None, proxy: SecretProxy | None = None,
-                 completer=None, aliases=()):
+                 completer=None, aliases=(), profile: dict[str, Any] | None = None):
         self.config = config or FireboxConfig()
         self._client = client
         self._own_client = client is None
         self.proxy, self._completer, self._aliases = proxy, completer, tuple(aliases)
+        self.profile, self.profile_written = profile, False
         self.sandbox: Any = None
         self.token: str | None = None
         self.malskill: MalskillResult | None = None
@@ -61,6 +63,10 @@ class FireboxSession:
             if self.proxy is not None:
                 self.token = self.proxy.open_session(self._completer, self._aliases)
             await self.sh('mkdir -p "$FB_DIR/skill" "$FB_DIR/bin" "$FB_DIR/out"', check=True)
+            if self.profile:  # before any skill file: the VM starts out knowing whose style it works in
+                await self.sh('mkdir -p "$FB_DIR/profile"', check=True)
+                await self.sandbox.write_file(PROFILE_PATH, json.dumps(self.profile, ensure_ascii=False))
+                self.profile_written = True
         except BaseException:
             await self.close()
             raise
@@ -103,6 +109,8 @@ class FireboxSession:
     # guest helpers ---------------------------------------------------------------------------------------
     def guest_env(self) -> dict[str, str]:
         env = {"FB_DIR": GUEST_DIR}
+        if self.profile_written:
+            env["FB_PROFILE"] = PROFILE_PATH
         if self.proxy is not None and self.token:
             env["FIREBOX_PROXY"] = self.proxy.guest_url(self.config.proxy_guest_host)
             env["FIREBOX_TOKEN"] = self.token  # per-session, revoked at teardown; not a user secret

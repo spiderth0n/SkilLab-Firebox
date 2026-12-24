@@ -22,7 +22,7 @@ from typing import Any
 from .config import FireboxConfig
 from .errors import FireboxBlocked, FireboxError
 from .proxy import SecretProxy
-from .session import FireboxSession
+from .session import PROFILE_PATH, FireboxSession
 
 
 def _run_sync(coro):
@@ -49,10 +49,13 @@ class FireboxRuntime:
             self.proxy = SecretProxy(self.config.proxy_bind, self.config.proxy_port)
         return self.proxy.start()
 
-    def complete(self, provider: Any, messages: list[dict], max_tokens: int = 1200, json_mode: bool = False):
-        return _run_sync(self._complete(provider, messages, max_tokens, json_mode))
+    def complete(self, provider: Any, messages: list[dict], max_tokens: int = 1200, json_mode: bool = False,
+                 profile: dict[str, Any] | None = None):
+        """profile is the reviewed style-twin profile. It is written to $FB_PROFILE in the VM before the skill goes in."""
+        return _run_sync(self._complete(provider, messages, max_tokens, json_mode, profile))
 
-    async def _complete(self, provider: Any, messages: list[dict], max_tokens: int, json_mode: bool):
+    async def _complete(self, provider: Any, messages: list[dict], max_tokens: int, json_mode: bool,
+                        profile: dict[str, Any] | None = None):
         held: dict[str, Any] = {}
 
         def completer(req: dict[str, Any]) -> dict[str, Any]:  # runs on the host, in the proxy
@@ -65,10 +68,12 @@ class FireboxRuntime:
             (messages[0].get("content", "") if messages else "")
         client = self._client_factory() if self._client_factory else None
         record: dict[str, Any] = {"runtime": self.name, "image": self.config.image}
-        session = FireboxSession(self.config, client=client, proxy=self._proxy(), completer=completer)
+        session = FireboxSession(self.config, client=client, proxy=self._proxy(), completer=completer, profile=profile)
         try:
             async with session:
                 record["sandbox_id"] = session.sandbox_id
+                if session.profile_written:
+                    record["style_profile"] = {"profile_id": (profile or {}).get("style_profile", {}).get("profile_id", ""), "path": PROFILE_PATH}
                 await session.put_files({"SKILL.md": skill_text})
                 verdict = await session.scan()
                 record["malskill"] = verdict.to_dict()
