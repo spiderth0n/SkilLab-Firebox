@@ -37,7 +37,7 @@ async def test_vm_destroyed_when_cancelled(fake, config):
     started = asyncio.Event()
 
     async def work():
-        async with FireboxSession(config, client=fake) as s:
+        async with FireboxSession(config, client=fake) as _:
             started.set()
             await asyncio.sleep(30)
     task = asyncio.create_task(work())
