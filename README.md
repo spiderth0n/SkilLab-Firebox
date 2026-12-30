@@ -202,7 +202,7 @@ pyro sandbox exec <id> python3 -c "print('hello')"
 pyro sandbox kill <id>
 ```
 
-## Architecture
+## pyro architecture
 
 ```
 ┌─────────────┐     ┌──────────────┐     ┌─────────────────┐
