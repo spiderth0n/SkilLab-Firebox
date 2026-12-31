@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, SkilLab-Firebox-V2]
   pull_request:
-    branches: [main]
+    branches: [main, SkilLab-Firebox-V2]
   workflow_dispatch:
 
 permissions:
