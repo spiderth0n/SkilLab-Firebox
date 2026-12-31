@@ -1,5 +1,7 @@
 # SkilLab-Firebox
 
+> **V2 documentation** for branch `SkilLab-Firebox-V2`. Stable core is `main`; V2 changes reach it only through pull requests. See [SkilLab branches](https://github.com/spiderth0n/SkilLab/blob/SkilLabV2/docs/BRANCHES.md) and [installation on every OS](https://github.com/spiderth0n/SkilLab/blob/SkilLabV2/docs/INSTALL.md).
+
 I made Firebox SkilLab's VM sandbox module, on top of pyro. When SkilLab-Router runs a skill with `runtime: firebox`, I had Firebox boot a fresh
 Firecracker microVM for that one execution, scan the skill with MalSkill **inside the VM**, let the guest reach the
 model only through a host-side secret proxy, and destroy the VM when the session ends, even on error.
@@ -106,10 +108,12 @@ and exits 1 on a malicious verdict.
 ## Using it from SkilLab-Router
 
 ```bash
-pip install "skillab-router[firebox]"     # pulls pyro_sdk and skillab_firebox from this repo
+pip install "skillab-router[firebox] @ git+https://github.com/spiderth0n/SkilLab-Router@SkilLab-Router-V2"
 export FIREBOX_PYRO_URL=http://127.0.0.1:8080 FIREBOX_PYRO_API_KEY=pk_...   # host-side only
 skillab-router route --runtime firebox "summarise these notes"
 ```
+
+That extra still resolves the Firebox packages from this repo's default `main` branch. For Firebox V2, install the local packages from a `SkilLab-Firebox-V2` checkout with `pip install --force-reinstall --no-deps -e sdk/python -e skillab` after the command above. See the [installation guide](https://github.com/spiderth0n/SkilLab/blob/SkilLabV2/docs/INSTALL.md#install-a-single-component).
 
 A skill can also opt in with `runtime: firebox` in its skill.yaml. The default runtime is unchanged (in-process).
 `firebox` is independent of the Router's `firecracker` runtime (SkilLab-Firecracker); both can be installed.
@@ -138,6 +142,8 @@ A skill can also opt in with `runtime: firebox` in its skill.yaml. The default r
   integration tests and Firebox's `-m kvm` tests on **real microVMs**: boot, exec and destroy; the Router runtime
   end to end (MalSkill in the VM, proxy call, blocked malicious skill); the egress lockdown; and a final check that
   no VM is left.
+
+- **V2 isolation verification:** [`skillab/tests/test_isolation_verification.py`](skillab/tests/test_isolation_verification.py) checks egress lockdown (including a Linux network-namespace proof), the secret proxy, filesystem confinement, resource limits and guaranteed teardown.
 
 The SkilLab additions are MIT, like pyro. No packages are published from this repo.
 
