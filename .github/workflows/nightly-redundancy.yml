@@ -1,0 +1,34 @@
+name: Nightly & Redundancy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "30 20 * * *"  # 02:00 IST nightly
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-matrix:
+    name: python (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e "sdk/python[dev]" -e "skillab[dev]"
+      - name: pyro SDK unit tests
+        run: cd sdk/python && python -m pytest -q --ignore tests/test_integration.py
+      - name: SkilLab-Firebox tests
+        run: cd skillab && python -m pytest -q -rs
